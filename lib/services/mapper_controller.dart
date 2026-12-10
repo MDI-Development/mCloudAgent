@@ -10,6 +10,7 @@ import 'config_service.dart';
 import 'drive_mapper_service.dart';
 import 'edge_cdp_auth.dart';
 import 'log_service.dart';
+import 'update_service.dart';
 import 'win32_bridge.dart';
 
 enum TrayVisualState { connected, connecting, disconnected }
@@ -21,13 +22,15 @@ class MapperController extends ChangeNotifier {
     required this.configService,
     required this.authService,
     required this.driveMapperService,
-  });
+    UpdateService? updateService,
+  }) : updateService = updateService ?? UpdateService(logService, win32Bridge);
 
   final LogService logService;
   final Win32Bridge win32Bridge;
   final ConfigService configService;
   final EdgeCdpAuthService authService;
   final DriveMapperService driveMapperService;
+  final UpdateService updateService;
 
   MapperConfig _config = const MapperConfig();
   DriveConnectionState _driveState = DriveConnectionState.disconnected;
@@ -43,10 +46,16 @@ class MapperController extends ChangeNotifier {
   DateTime? _lastConnectedAt;
   DeviceAuthState _deviceState = const DeviceAuthState();
   Timer? _monitorTimer;
+  Timer? _updateTimer;
   bool _monitorTickBusy = false;
+  AvailableUpdate? _availableUpdate;
+  bool _isCheckingUpdate = false;
+  String? _updateStatusMessage;
   final Random _random = Random();
 
   void Function(TrayVisualState state, String tooltip)? onTrayStateChanged;
+  Future<void> Function()? onShutdownForUpdate;
+  Future<bool> Function()? isWindowHiddenToTray;
 
   MapperConfig get config => _config;
   DriveConnectionState get driveState => _driveState;
@@ -60,6 +69,9 @@ class MapperController extends ChangeNotifier {
   DateTime? get lastAuthTime => _lastAuthTime;
   DateTime? get lastConnectedAt => _lastConnectedAt;
   DeviceAuthState get deviceState => _deviceState;
+  AvailableUpdate? get availableUpdate => _availableUpdate;
+  bool get isCheckingUpdate => _isCheckingUpdate;
+  String? get updateStatusMessage => _updateStatusMessage;
 
   TrayVisualState get trayVisualState {
     if (_isConnecting) return TrayVisualState.connecting;
@@ -71,14 +83,17 @@ class MapperController extends ChangeNotifier {
 
   String get trayTooltip {
     final letter = _config.normalizedDriveLetter;
+    final updateTag = _availableUpdate != null
+        ? ' • Update v${_availableUpdate!.version}'
+        : '';
     if (_isConnecting) return 'mCloud Agent - ${_stage.title}';
     if (_driveState == DriveConnectionState.connected) {
-      return 'mCloud Agent - $letter Connected';
+      return 'mCloud Agent - $letter Connected$updateTag';
     }
     if (_driveState == DriveConnectionState.manuallyDisconnected) {
-      return 'mCloud Agent - $letter Paused';
+      return 'mCloud Agent - $letter Paused$updateTag';
     }
-    return 'mCloud Agent - $letter Disconnected';
+    return 'mCloud Agent - $letter Disconnected$updateTag';
   }
 
   Future<void> initialize() async {
@@ -87,20 +102,24 @@ class MapperController extends ChangeNotifier {
 
     final user = Platform.environment['USERNAME'] ?? 'user';
     final pc = Platform.environment['COMPUTERNAME'] ?? 'PC';
-    logService.info('===== mCloud Agent v${MapperConfig.appVersion} - $user on $pc =====');
+    logService.info(
+      '===== mCloud Agent v${MapperConfig.appVersion} - $user on $pc =====',
+    );
 
-    // Probe current state immediately
     _driveState = driveMapperService.isDriveHealthy(_config)
         ? DriveConnectionState.connected
         : DriveConnectionState.disconnected;
     _emitTrayUpdate();
     notifyListeners();
 
-    // Ensure drive is mapped on launch
     await connect(isManual: false);
 
-    // Start background monitoring loop
     _scheduleNextMonitorTick();
+    _scheduleUpdateChecks();
+    if (_config.updateAction != UpdateCheckAction.disabled &&
+        _config.normalizedGithubRepo.contains('/')) {
+      unawaited(checkForUpdates());
+    }
   }
 
   void _setStage(ConnectionStage stage, double progress, [String detail = '']) {
@@ -285,6 +304,77 @@ class MapperController extends ChangeNotifier {
     }
   }
 
+  void _scheduleUpdateChecks() {
+    _updateTimer?.cancel();
+    if (_config.updateAction == UpdateCheckAction.disabled ||
+        !_config.normalizedGithubRepo.contains('/')) {
+      return;
+    }
+    _updateTimer = Timer.periodic(_config.updateCadence.duration, (_) {
+      unawaited(checkForUpdates());
+    });
+  }
+
+  Future<void> checkForUpdates({bool userInitiated = false}) async {
+    if (_isCheckingUpdate) return;
+    if (!_config.normalizedGithubRepo.contains('/')) {
+      if (userInitiated) {
+        _updateStatusMessage = 'Enter a GitHub repository (owner/repo) first.';
+        notifyListeners();
+      }
+      return;
+    }
+
+    _isCheckingUpdate = true;
+    if (userInitiated) {
+      _updateStatusMessage = 'Checking GitHub for updates...';
+    }
+    notifyListeners();
+
+    try {
+      final update = await updateService.checkForUpdate(_config);
+      _availableUpdate = update;
+
+      if (update == null) {
+        _updateStatusMessage = 'Up to date (v${MapperConfig.appVersion})';
+      } else {
+        logService.info(
+          'New release found on GitHub: v${update.version} (${update.assetName})',
+        );
+        _updateStatusMessage = 'Update v${update.version} available';
+        _emitTrayUpdate();
+
+        if (!userInitiated &&
+            _config.updateAction == UpdateCheckAction.installAutomatically) {
+          await installAvailableUpdate();
+        }
+      }
+    } finally {
+      _isCheckingUpdate = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> installAvailableUpdate() async {
+    final hidden = await (isWindowHiddenToTray?.call() ?? Future.value(false));
+    final launched = updateService.launchStandaloneUpdater(
+      config: _config,
+      launchMinimized: hidden,
+    );
+    if (!launched) {
+      _updateStatusMessage =
+          'Could not start mCloudUpdater.exe. Check Activity Logs.';
+      notifyListeners();
+      return;
+    }
+    logService.info('Shutting down mCloud Agent so updater can install update...');
+    if (onShutdownForUpdate != null) {
+      await onShutdownForUpdate!();
+    } else {
+      exit(0);
+    }
+  }
+
   void _scheduleNextMonitorTick() {
     _monitorTimer?.cancel();
     final seconds = 6 + _random.nextInt(10);
@@ -299,7 +389,6 @@ class MapperController extends ChangeNotifier {
 
     _monitorTickBusy = true;
     try {
-      // Proactive cookie refresh
       if (_config.autoMonitor &&
           !_isManuallyPaused &&
           _config.reauthIntervalHours > 0 &&
@@ -366,21 +455,29 @@ class MapperController extends ChangeNotifier {
     required String displayName,
     required bool startWithWindows,
     required bool autoMonitor,
+    String? githubRepo,
+    UpdateCheckCadence? updateCadence,
+    UpdateCheckAction? updateAction,
     bool reconnectNow = true,
   }) async {
     final prevLetter = _config.normalizedDriveLetter;
     final nextConfig = _config.copyWith(
-      tenantName: tenantName.trim().isEmpty ? _config.tenantName : tenantName.trim(),
+      tenantName:
+          tenantName.trim().isEmpty ? _config.tenantName : tenantName.trim(),
       libraryName:
           libraryName.trim().isEmpty ? 'Shared Documents' : libraryName.trim(),
       driveLetter: driveLetter.trim().isEmpty ? 'Z:' : driveLetter.trim(),
       displayName: displayName.trim().isEmpty ? 'mCloud' : displayName.trim(),
       startWithWindows: startWithWindows,
       autoMonitor: autoMonitor,
+      githubRepo: githubRepo?.trim() ?? _config.githubRepo,
+      updateCadence: updateCadence ?? _config.updateCadence,
+      updateAction: updateAction ?? _config.updateAction,
     );
 
     _config = nextConfig;
     await configService.save(nextConfig);
+    _scheduleUpdateChecks();
     logService.info(
       'Settings saved: ${nextConfig.sharePointUrl} -> ${nextConfig.normalizedDriveLetter}',
     );
@@ -398,6 +495,7 @@ class MapperController extends ChangeNotifier {
   @override
   void dispose() {
     _monitorTimer?.cancel();
+    _updateTimer?.cancel();
     super.dispose();
   }
 }

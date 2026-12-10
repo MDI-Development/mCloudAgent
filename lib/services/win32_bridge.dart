@@ -22,6 +22,83 @@ const int _shcnfIdList = 0x0000;
 // InternetGetCookieEx flag for HttpOnly cookies
 const int _internetCookieHttponly = 0x2000;
 
+const int _createNoWindow = 0x08000000;
+const int _detachedProcess = 0x00000008;
+
+final class _StartupInfoW extends Struct {
+  @Uint32()
+  external int cb;
+  external Pointer<Utf16> lpReserved;
+  external Pointer<Utf16> lpDesktop;
+  external Pointer<Utf16> lpTitle;
+  @Uint32()
+  external int dwX;
+  @Uint32()
+  external int dwY;
+  @Uint32()
+  external int dwXSize;
+  @Uint32()
+  external int dwYSize;
+  @Uint32()
+  external int dwXCountChars;
+  @Uint32()
+  external int dwYCountChars;
+  @Uint32()
+  external int dwFillAttribute;
+  @Uint32()
+  external int dwFlags;
+  @Uint16()
+  external int wShowWindow;
+  @Uint16()
+  external int cbReserved2;
+  external Pointer<Uint8> lpReserved2;
+  @IntPtr()
+  external int hStdInput;
+  @IntPtr()
+  external int hStdOutput;
+  @IntPtr()
+  external int hStdError;
+}
+
+final class _ProcessInformation extends Struct {
+  @IntPtr()
+  external int hProcess;
+  @IntPtr()
+  external int hThread;
+  @Uint32()
+  external int dwProcessId;
+  @Uint32()
+  external int dwThreadId;
+}
+
+typedef _CreateProcessWNative = Int32 Function(
+  Pointer<Utf16> lpApplicationName,
+  Pointer<Utf16> lpCommandLine,
+  Pointer<Void> lpProcessAttributes,
+  Pointer<Void> lpThreadAttributes,
+  Int32 bInheritHandles,
+  Uint32 dwCreationFlags,
+  Pointer<Void> lpEnvironment,
+  Pointer<Utf16> lpCurrentDirectory,
+  Pointer<_StartupInfoW> lpStartupInfo,
+  Pointer<_ProcessInformation> lpProcessInformation,
+);
+typedef _CreateProcessWDart = int Function(
+  Pointer<Utf16> lpApplicationName,
+  Pointer<Utf16> lpCommandLine,
+  Pointer<Void> lpProcessAttributes,
+  Pointer<Void> lpThreadAttributes,
+  int bInheritHandles,
+  int dwCreationFlags,
+  Pointer<Void> lpEnvironment,
+  Pointer<Utf16> lpCurrentDirectory,
+  Pointer<_StartupInfoW> lpStartupInfo,
+  Pointer<_ProcessInformation> lpProcessInformation,
+);
+
+typedef _CloseHandleNative = Int32 Function(IntPtr hObject);
+typedef _CloseHandleDart = int Function(int hObject);
+
 final class _Guid extends Struct {
   @Uint32()
   external int data1;
@@ -261,6 +338,14 @@ class Win32Bridge {
         _kernel32.lookupFunction<_GetLastErrorNative, _GetLastErrorDart>(
       'GetLastError',
     );
+    _createProcessW =
+        _kernel32.lookupFunction<_CreateProcessWNative, _CreateProcessWDart>(
+      'CreateProcessW',
+    );
+    _closeHandle =
+        _kernel32.lookupFunction<_CloseHandleNative, _CloseHandleDart>(
+      'CloseHandle',
+    );
     _internetSetCookieW = _wininet
         .lookupFunction<_InternetSetCookieWNative, _InternetSetCookieWDart>(
       'InternetSetCookieW',
@@ -327,6 +412,8 @@ class Win32Bridge {
   late final DynamicLibrary _shell32;
 
   late final _GetLastErrorDart _getLastError;
+  late final _CreateProcessWDart _createProcessW;
+  late final _CloseHandleDart _closeHandle;
   late final _InternetSetCookieWDart _internetSetCookieW;
   late final _InternetGetCookieExWDart _internetGetCookieExW;
   late final _EventRegisterDart _eventRegister;
@@ -940,5 +1027,41 @@ class Win32Bridge {
     }
 
     return (overrides: overrides, descriptions: descriptions);
+  }
+
+  /// Launches a standalone executable detached with no console window flash.
+  bool launchDetachedHidden(String exePath, String argumentsLine) {
+    if (!Platform.isWindows) return false;
+    final cmdLine = '"$exePath" $argumentsLine';
+    final appPtr = exePath.toNativeUtf16();
+    final cmdPtr = cmdLine.toNativeUtf16();
+    final siPtr = calloc<_StartupInfoW>();
+    final piPtr = calloc<_ProcessInformation>();
+    try {
+      siPtr.ref.cb = sizeOf<_StartupInfoW>();
+      final ok = _createProcessW(
+        appPtr,
+        cmdPtr,
+        nullptr,
+        nullptr,
+        0,
+        _createNoWindow | _detachedProcess,
+        nullptr,
+        nullptr,
+        siPtr,
+        piPtr,
+      );
+      if (ok != 0) {
+        _closeHandle(piPtr.ref.hThread);
+        _closeHandle(piPtr.ref.hProcess);
+        return true;
+      }
+      return false;
+    } finally {
+      calloc.free(appPtr);
+      calloc.free(cmdPtr);
+      calloc.free(siPtr);
+      calloc.free(piPtr);
+    }
   }
 }

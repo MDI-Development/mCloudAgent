@@ -1,0 +1,13 @@
+name: mcloud_updater
+description: Standalone GitHub release auto-updater for mCloudAgent.
+version: 1.0.0
+publish_to: none
+
+environment:
+  sdk: ^3.13.5
+
+dependencies:
+  archive: ^4.0.7
+
+dev_dependencies:
+  test: ^1.25.0

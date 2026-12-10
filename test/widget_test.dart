@@ -9,6 +9,7 @@ import 'package:mcloud_mapper/services/edge_cdp_auth.dart';
 import 'package:mcloud_mapper/services/log_service.dart';
 import 'package:mcloud_mapper/services/mapper_controller.dart';
 import 'package:mcloud_mapper/services/tray_service.dart';
+import 'package:mcloud_mapper/services/update_service.dart';
 import 'package:mcloud_mapper/services/win32_bridge.dart';
 import 'package:mcloud_mapper/theme/app_theme.dart';
 import 'package:mcloud_mapper/ui/home_shell.dart';
@@ -42,6 +43,9 @@ void main() {
         driveLetter: 'M:',
         autoMonitor: false,
         startWithWindows: true,
+        githubRepo: 'https://github.com/williamisom/mCloudAgent',
+        updateCadence: UpdateCheckCadence.every6Hours,
+        updateAction: UpdateCheckAction.installAutomatically,
       );
 
       final decoded = MapperConfig.fromJson(original.toJson());
@@ -50,6 +54,13 @@ void main() {
       expect(decoded.driveLetter, 'M:');
       expect(decoded.autoMonitor, isFalse);
       expect(decoded.startWithWindows, isTrue);
+      expect(decoded.normalizedGithubRepo, 'williamisom/mCloudAgent');
+      expect(decoded.updateCadence, UpdateCheckCadence.every6Hours);
+      expect(decoded.updateAction, UpdateCheckAction.installAutomatically);
+      expect(UpdateService.isNewerVersion('v1.0.2', '1.0.0.0'), isTrue);
+      expect(UpdateService.isNewerVersion('v1.0.0.1', '1.0.0.0'), isTrue);
+      expect(UpdateService.isNewerVersion('1.0.0.0', '1.0.0.0'), isFalse);
+      expect(UpdateService.isNewerVersion('1.0.0', '1.0.0.0'), isFalse);
     });
 
     test('urlToWebDavPath converts SharePoint library URL cleanly', () {
@@ -143,6 +154,8 @@ void main() {
       expect(find.text('SharePoint Tenant Name'), findsOneWidget);
       expect(find.text('Library / Folder Path'), findsOneWidget);
       expect(find.text('Drive Label'), findsOneWidget);
+      expect(find.text('Auto Updates'), findsOneWidget);
+      expect(find.text('GitHub Repository'), findsOneWidget);
       expect(find.text('Save & Connect'), findsOneWidget);
     });
 

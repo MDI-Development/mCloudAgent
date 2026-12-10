@@ -1,5 +1,44 @@
 import 'dart:convert';
 
+enum UpdateCheckAction {
+  installAutomatically('Install Automatically'),
+  notify('Notify'),
+  disabled('Disabled');
+
+  const UpdateCheckAction(this.label);
+  final String label;
+
+  static UpdateCheckAction fromString(String value) {
+    return UpdateCheckAction.values.firstWhere(
+      (e) =>
+          e.name.toLowerCase() == value.toLowerCase() ||
+          e.label.toLowerCase() == value.toLowerCase(),
+      orElse: () => UpdateCheckAction.notify,
+    );
+  }
+}
+
+enum UpdateCheckCadence {
+  hourly(1, 'Every Hour'),
+  every6Hours(6, 'Every 6 Hours'),
+  every12Hours(12, 'Every 12 Hours'),
+  daily(24, 'Daily'),
+  weekly(168, 'Weekly');
+
+  const UpdateCheckCadence(this.hours, this.label);
+  final int hours;
+  final String label;
+
+  Duration get duration => Duration(hours: hours);
+
+  static UpdateCheckCadence fromHours(int? hours) {
+    return UpdateCheckCadence.values.firstWhere(
+      (e) => e.hours == hours,
+      orElse: () => UpdateCheckCadence.daily,
+    );
+  }
+}
+
 class MapperConfig {
   const MapperConfig({
     this.tenantName = 'mdiprop',
@@ -13,10 +52,13 @@ class MapperConfig {
     this.fallbackToVisibleAuth = true,
     this.visibleAuthTimeout = 300,
     this.reauthIntervalHours = 12,
+    this.githubRepo = '',
+    this.updateCadence = UpdateCheckCadence.daily,
+    this.updateAction = UpdateCheckAction.notify,
   });
 
   static const String appName = 'mCloud Agent';
-  static const String appVersion = '1.0.0';
+  static const String appVersion = '1.0.0.0';
 
   final String tenantName;
   final String libraryName;
@@ -29,6 +71,9 @@ class MapperConfig {
   final bool fallbackToVisibleAuth;
   final int visibleAuthTimeout;
   final int reauthIntervalHours;
+  final String githubRepo;
+  final UpdateCheckCadence updateCadence;
+  final UpdateCheckAction updateAction;
 
   String get normalizedTenant => tenantName
       .trim()
@@ -42,7 +87,6 @@ class MapperConfig {
 
   String get normalizedLibrary {
     var lib = libraryName.trim();
-    // If user pasted a full SharePoint URL, extract the relative library/folder path
     final uri = Uri.tryParse(lib);
     if (uri != null &&
         uri.hasScheme &&
@@ -76,6 +120,21 @@ class MapperConfig {
     return '\\\\$sharePointHost@SSL\\DavWWWRoot\\$libPath';
   }
 
+  String get normalizedGithubRepo {
+    var s = githubRepo.trim();
+    s = s.replaceFirst(
+      RegExp(r'^https?://github\.com/', caseSensitive: false),
+      '',
+    );
+    if (s.endsWith('.git')) s = s.substring(0, s.length - 4);
+    if (s.endsWith('/')) s = s.substring(0, s.length - 1);
+    final parts = s.split('/').where((p) => p.isNotEmpty).toList();
+    if (parts.length >= 2) {
+      return '${parts[0]}/${parts[1]}';
+    }
+    return s;
+  }
+
   MapperConfig copyWith({
     String? tenantName,
     String? libraryName,
@@ -88,6 +147,9 @@ class MapperConfig {
     bool? fallbackToVisibleAuth,
     int? visibleAuthTimeout,
     int? reauthIntervalHours,
+    String? githubRepo,
+    UpdateCheckCadence? updateCadence,
+    UpdateCheckAction? updateAction,
   }) {
     return MapperConfig(
       tenantName: tenantName ?? this.tenantName,
@@ -102,6 +164,9 @@ class MapperConfig {
           fallbackToVisibleAuth ?? this.fallbackToVisibleAuth,
       visibleAuthTimeout: visibleAuthTimeout ?? this.visibleAuthTimeout,
       reauthIntervalHours: reauthIntervalHours ?? this.reauthIntervalHours,
+      githubRepo: githubRepo ?? this.githubRepo,
+      updateCadence: updateCadence ?? this.updateCadence,
+      updateAction: updateAction ?? this.updateAction,
     );
   }
 
@@ -117,6 +182,9 @@ class MapperConfig {
     'fallbackToVisibleAuth': fallbackToVisibleAuth,
     'visibleAuthTimeout': visibleAuthTimeout,
     'reauthIntervalHours': reauthIntervalHours,
+    'githubRepo': githubRepo,
+    'updateCadenceHours': updateCadence.hours,
+    'updateAction': updateAction.name,
   };
 
   String toPrettyJson() => const JsonEncoder.withIndent('  ').convert(toJson());
@@ -138,6 +206,13 @@ class MapperConfig {
           (json['fallbackToVisibleAuth'] as bool?) ?? true,
       visibleAuthTimeout: (json['visibleAuthTimeout'] as int?) ?? 300,
       reauthIntervalHours: (json['reauthIntervalHours'] as int?) ?? 12,
+      githubRepo: (json['githubRepo'] as String?) ?? '',
+      updateCadence: UpdateCheckCadence.fromHours(
+        json['updateCadenceHours'] as int?,
+      ),
+      updateAction: UpdateCheckAction.fromString(
+        (json['updateAction'] as String?) ?? 'notify',
+      ),
     );
   }
 }

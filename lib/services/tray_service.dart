@@ -28,6 +28,10 @@ class TrayService with TrayListener, WindowListener {
     );
 
     _controller.onTrayStateChanged = updateVisualState;
+    _controller.onShutdownForUpdate = exitApp;
+    _controller.isWindowHiddenToTray = () async {
+      return !(await windowManager.isVisible());
+    };
 
     if (startMinimized) {
       await hideToTray();
