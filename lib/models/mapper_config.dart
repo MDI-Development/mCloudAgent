@@ -58,7 +58,10 @@ class MapperConfig {
   });
 
   static const String appName = 'mCloud Agent';
-  static const String appVersion = '1.0.0.0';
+  static const String appVersion = String.fromEnvironment(
+    'APP_VERSION',
+    defaultValue: '1.0.0.0',
+  );
 
   final String tenantName;
   final String libraryName;

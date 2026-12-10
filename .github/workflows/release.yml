@@ -1,0 +1,81 @@
+name: Build & Release mCloudAgent
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter (stable)
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Resolve release version from tag
+        shell: pwsh
+        run: |
+          $raw = "${{ github.ref_name }}"
+          if ($raw -match '^v?(\d+\.\d+\.\d+(?:\.\d+)?)') {
+            $appVersion = $Matches[1]
+          } else {
+            $appVersion = "1.0.0.0"
+          }
+          $parts = $appVersion.Split('.')
+          $buildName = "$($parts[0]).$($parts[1]).$($parts[2])"
+          $buildNumber = if ($parts.Length -ge 4) { $parts[3] } else { "0" }
+          "APP_VERSION=$appVersion" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "BUILD_NAME=$buildName" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "BUILD_NUMBER=$buildNumber" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Write-Host "Release APP_VERSION=$appVersion ($buildName+$buildNumber)"
+
+      - name: Test & compile standalone mCloudUpdater.exe
+        shell: pwsh
+        run: |
+          Push-Location updater
+          dart pub get
+          dart analyze
+          dart test
+          dart compile exe bin/mcloud_updater.dart -o ..\windows\runner\resources\mCloudUpdater.exe
+          Pop-Location
+
+      - name: Analyze & test mCloudAgent
+        shell: pwsh
+        run: |
+          flutter pub get
+          flutter analyze
+          flutter test
+
+      - name: Build Windows release
+        shell: pwsh
+        run: |
+          flutter build windows --release `
+            --dart-define=APP_VERSION=${{ env.APP_VERSION }} `
+            --build-name=${{ env.BUILD_NAME }} `
+            --build-number=${{ env.BUILD_NUMBER }}
+
+      - name: Package mCloudAgent-windows-x64.zip
+        shell: pwsh
+        run: |
+          Compress-Archive `
+            -Path "build\windows\x64\runner\Release\*" `
+            -DestinationPath "mCloudAgent-windows-x64.zip" `
+            -Force
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: mCloudAgent-windows-x64.zip
+          generate_release_notes: true
+          draft: false
+          prerelease: false
